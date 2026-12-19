@@ -1,4 +1,7 @@
 # Local stack: PostgreSQL + pgvector, S3-compatible storage (SeaweedFS), API and web.
+# Every port listens on 127.0.0.1 only: the local S3 store has no access control
+# and the demo accounts use a known password. Set BIND_ADDRESS (plus the public
+# URLs below) only on a network you trust.
 # Copy .env.example to .env and fill in the passwords first. They reach the
 # containers as Compose secrets (files under /run/secrets), not as plain env.
 name: documind-enterprise
@@ -28,10 +31,10 @@ services:
 
   s3:
     # S3-compatible storage for local use only; production uses Amazon S3.
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:4.58
     command: server -dir=/data -s3 -s3.port=8333 -ip.bind=0.0.0.0
     ports:
-      - "8333:8333"
+      - "${BIND_ADDRESS:-127.0.0.1}:8333:8333"
     volumes:
       - s3-data:/data
 
@@ -44,9 +47,11 @@ services:
       DATABASE_NAME: documind
       DATABASE_USER: documind
       SETTINGS_SECRETS_DIR: /run/secrets
-      CORS_ORIGINS: '["http://localhost:${WEB_PORT:-3000}"]'
+      CORS_ORIGINS: '["${WEB_PUBLIC_URL:-http://localhost:3000}"]'
+      # The API container sees no proxy in this stack; requests come straight
+      # from browsers, so the default (trust none) is right.
       S3_ENDPOINT_URL: http://s3:8333
-      S3_PUBLIC_ENDPOINT_URL: http://localhost:8333
+      S3_PUBLIC_ENDPOINT_URL: ${S3_PUBLIC_URL:-http://localhost:8333}
       S3_CREATE_BUCKET_IF_MISSING: "true"
       S3_REGION: us-east-1
       S3_BUCKET: documind-local
@@ -67,13 +72,13 @@ services:
       s3:
         condition: service_started
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${API_PORT:-8000}:8000"
 
   frontend:
     build:
       context: ./documind-enterprise-fe
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:${API_PORT:-8000}/api/v1
+        NEXT_PUBLIC_API_URL: ${API_PUBLIC_URL:-http://localhost:8000}/api/v1
         NEXT_PUBLIC_MAX_UPLOAD_MB: ${MAX_UPLOAD_SIZE_MB:-25}
         NEXT_PUBLIC_SHOW_DEMO_ACCOUNTS: ${SEED_DEMO_DATA:-true}
         NEXT_PUBLIC_DEMO_PASSWORD: ${DEMO_PASSWORD:-ChangeMe123!}
@@ -81,7 +86,7 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${WEB_PORT:-3000}:3000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-3000}:3000"
 
 volumes:
   db-data:
