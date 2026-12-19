@@ -59,7 +59,7 @@ Một số giới hạn cần biết khi vận hành:
 - Lập chỉ mục chạy nền ngay trong tiến trình API, nên mỗi container chỉ chạy **một** worker. Mỗi tài liệu chỉ được một job nhận xử lý. Tài liệu đứng yên quá `INGESTION_STALE_MINUTES` (mặc định 30 phút, ví dụ do API khởi động lại) được đánh dấu lỗi để người quản lý bấm "xử lý lại".
 - File DOCX bung ra quá `MAX_DOCX_UNCOMPRESSED_MB` hoặc PDF quá `MAX_PDF_PAGES` trang bị từ chối trước khi đọc, để một file nhỏ không làm cạn bộ nhớ.
 - Giới hạn tần suất đăng nhập, tải lên và hỏi đáp nằm trong bộ nhớ của từng tiến trình. Sau reverse proxy, đặt `FORWARDED_ALLOW_IPS` bằng địa chỉ proxy để API thấy IP thật của người dùng; nếu không, mọi người dùng chung một giới hạn theo IP.
-- Tìm kiếm vector dùng chỉ mục HNSW. Với pgvector 0.8 trở lên (image `pgvector/pgvector:pg17`), API bật iterative scan để bộ lọc phân quyền không làm mất kết quả. Bản cũ hơn tự chuyển sang tìm kiếm chính xác khi chỉ mục trả về quá ít kết quả.
+- Tìm kiếm vector dùng chỉ mục HNSW. Với pgvector 0.8 trở lên (image `pgvector/pgvector:pg17`), API bật iterative scan để bộ lọc phân quyền ít làm mất kết quả; khi chỉ mục vẫn trả về quá ít kết quả, API tìm chính xác trên các tài liệu người dùng được xem.
 - Chưa có OCR: PDF scan không có lớp text sẽ được đánh dấu "Không có text".
 
 ## CI

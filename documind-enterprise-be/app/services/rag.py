@@ -67,10 +67,11 @@ def retrieve_chunks(
     """Nearest chunks among the documents the user may read.
 
     An HNSW index applies WHERE filters after it picks its candidates, so a
-    user whose department holds few chunks can get nothing back. pgvector 0.8+
-    keeps scanning until enough rows pass the filter (iterative scan); on older
-    versions, fall back to an
-    exact search over the user's documents when the index returns too few rows.
+    user whose department holds few chunks can get nothing back. The index scan
+    is widened (and on pgvector 0.8+ keeps scanning until enough rows pass the
+    filter, up to hnsw.max_scan_tuples); when it still returns fewer than top_k
+    rows, an exact search over the user's own documents fills in. The relevance
+    cutoff is applied afterwards, so it never triggers that fallback.
     """
     distance = DocumentChunk.embedding.cosine_distance(query_vector)
     base = (
@@ -79,23 +80,19 @@ def retrieve_chunks(
         .where(
             Document.status == DocumentStatus.READY.value,
             document_access_filter(user),
-            distance <= settings.rag_max_distance,
         )
         .limit(top_k)
     )
 
     database.execute(text(f"SET LOCAL hnsw.ef_search = {int(settings.hnsw_ef_search)}"))
-    iterative = _supports_iterative_scan(database)
-    if iterative:
-        # Bounded by hnsw.max_scan_tuples, so a strict filter cannot scan forever.
+    if _supports_iterative_scan(database):
         database.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
     rows = list(database.execute(base.order_by(distance)).all())
-    if iterative or len(rows) >= top_k:
-        return sorted(rows, key=lambda row: row[2])
-
-    # "+ 0" keeps the planner from using the HNSW index: exact, filtered search.
-    exact = base.order_by(distance + 0)
-    return list(database.execute(exact).all())
+    if len(rows) < top_k:
+        # "+ 0" keeps the planner from using the HNSW index: exact, filtered search.
+        rows = list(database.execute(base.order_by(distance + 0)).all())
+    rows.sort(key=lambda row: row[2])
+    return [row for row in rows if row[2] <= settings.rag_max_distance]
 
 
 def build_citations(
