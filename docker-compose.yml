@@ -1,0 +1,88 @@
+# Local stack: PostgreSQL + pgvector, S3-compatible storage (SeaweedFS), API and web.
+# Copy .env.example to .env and fill in the passwords first. They reach the
+# containers as Compose secrets (files under /run/secrets), not as plain env.
+name: documind-enterprise
+
+secrets:
+  database_password:
+    environment: POSTGRES_PASSWORD
+  jwt_secret:
+    environment: JWT_SECRET
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: documind
+      POSTGRES_USER: documind
+      POSTGRES_PASSWORD_FILE: /run/secrets/database_password
+    secrets:
+      - database_password
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U documind -d documind"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  s3:
+    # S3-compatible storage for local use only; production uses Amazon S3.
+    image: chrislusf/seaweedfs:latest
+    command: server -dir=/data -s3 -s3.port=8333 -ip.bind=0.0.0.0
+    ports:
+      - "8333:8333"
+    volumes:
+      - s3-data:/data
+
+  backend:
+    build: ./documind-enterprise-be
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_HOST: db
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: documind
+      DATABASE_USER: documind
+      SETTINGS_SECRETS_DIR: /run/secrets
+      CORS_ORIGINS: '["http://localhost:${WEB_PORT:-3000}"]'
+      S3_ENDPOINT_URL: http://s3:8333
+      S3_PUBLIC_ENDPOINT_URL: http://localhost:8333
+      S3_CREATE_BUCKET_IF_MISSING: "true"
+      S3_REGION: us-east-1
+      S3_BUCKET: documind-local
+      S3_ACCESS_KEY_ID: local
+      S3_SECRET_ACCESS_KEY: local
+      S3_USE_SSL: "false"
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4.1-mini}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-ChangeMe123!}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-25}
+    secrets:
+      - database_password
+      - jwt_secret
+    depends_on:
+      db:
+        condition: service_healthy
+      s3:
+        condition: service_started
+    ports:
+      - "${API_PORT:-8000}:8000"
+
+  frontend:
+    build:
+      context: ./documind-enterprise-fe
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:${API_PORT:-8000}/api/v1
+        NEXT_PUBLIC_MAX_UPLOAD_MB: ${MAX_UPLOAD_SIZE_MB:-25}
+        NEXT_PUBLIC_SHOW_DEMO_ACCOUNTS: ${SEED_DEMO_DATA:-true}
+        NEXT_PUBLIC_DEMO_PASSWORD: ${DEMO_PASSWORD:-ChangeMe123!}
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+
+volumes:
+  db-data:
+  s3-data:
