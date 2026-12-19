@@ -1,0 +1,14 @@
+node_modules
+.next
+.git
+.gitignore
+.env
+.env.*
+npm-debug.log*
+Dockerfile
+AGENTS.md
+CLAUDE.md
+README.md
+coverage
+*.test.ts
+vitest.config.mts
