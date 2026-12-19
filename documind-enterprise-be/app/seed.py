@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
@@ -42,15 +44,22 @@ def ensure_departments(database: Session) -> dict[str, Department]:
     return departments
 
 
+def stale_before() -> datetime:
+    return datetime.now(UTC) - timedelta(minutes=settings.ingestion_stale_minutes)
+
+
 def recover_interrupted_documents(database: Session) -> int:
     """Background ingestion runs in-process, so a restart can strand documents in
-    uploaded/processing. Mark them failed so a manager can reprocess them."""
+    uploaded/processing. Mark the ones that have not moved for a while as failed
+    so a manager can reprocess them; recent ones may belong to another instance
+    that is still working on them."""
     result = database.execute(
         update(Document)
         .where(
             Document.status.in_(
                 [DocumentStatus.UPLOADED.value, DocumentStatus.PROCESSING.value]
-            )
+            ),
+            Document.updated_at < stale_before(),
         )
         .values(
             status=DocumentStatus.FAILED.value,
@@ -63,7 +72,10 @@ def recover_interrupted_documents(database: Session) -> int:
 
 def ensure_bootstrap_admin(database: Session) -> None:
     """Create the first admin from env so production needs no demo data."""
-    ensure_departments(database)
+    # Start a brand-new installation with the default departments; after that
+    # admins manage them through the API.
+    if not database.scalar(select(Department.id).limit(1)):
+        ensure_departments(database)
     email = (settings.bootstrap_admin_email or "").strip().lower()
     if not email or not settings.bootstrap_admin_password:
         return

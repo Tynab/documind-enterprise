@@ -28,17 +28,27 @@ def verify_password(password: str, hashed_password: str) -> bool:
         return False
 
 
-def create_access_token(subject: str) -> str:
+MAX_PASSWORD_BYTES = 72
+
+
+def password_fits_bcrypt(password: str) -> bool:
+    """bcrypt only uses the first 72 bytes; Vietnamese characters take 2-3 bytes."""
+    return len(password.encode("utf-8")) <= MAX_PASSWORD_BYTES
+
+
+def create_access_token(subject: str, version: int = 0) -> str:
     now = datetime.now(UTC)
     payload = {
         "sub": subject,
+        "ver": version,
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_minutes),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def decode_access_token(token: str) -> str | None:
+def decode_access_token(token: str) -> tuple[str, int] | None:
+    """Return (subject, token version) for a valid token, otherwise None."""
     try:
         payload = jwt.decode(
             token,
@@ -46,7 +56,10 @@ def decode_access_token(token: str) -> str | None:
             algorithms=[settings.jwt_algorithm],
             options={"require": ["sub", "exp", "iat"]},
         )
-        subject = payload.get("sub")
-        return subject if isinstance(subject, str) else None
     except jwt.PyJWTError:
         return None
+    subject = payload.get("sub")
+    version = payload.get("ver", 0)
+    if not isinstance(subject, str) or not isinstance(version, int):
+        return None
+    return subject, version

@@ -82,11 +82,19 @@ def _limited_app() -> TestClient:
     return TestClient(app)
 
 
+AUTH = {"Authorization": "Bearer token"}
+
+
 def test_body_limit_uses_declared_length_and_route():
     client = _limited_app()
-    assert client.post("/api/v1/documents", content=b"x" * 900).status_code == 200
-    assert client.post("/api/v1/documents", content=b"x" * 1001).status_code == 413
+    assert client.post("/api/v1/documents", content=b"x" * 900, headers=AUTH).status_code == 200
+    assert client.post("/api/v1/documents", content=b"x" * 1001, headers=AUTH).status_code == 413
     assert client.post("/other", content=b"x" * 101).status_code == 413
+
+
+def test_anonymous_upload_is_answered_without_reading_the_body():
+    client = _limited_app()
+    assert client.post("/api/v1/documents", content=b"x" * 900).status_code == 401
 
 
 def test_body_limit_counts_streamed_bodies():
@@ -96,7 +104,7 @@ def test_body_limit_counts_streamed_bodies():
         for _ in range(20):
             yield b"x" * 100
 
-    response = client.post("/api/v1/documents", content=chunks())
+    response = client.post("/api/v1/documents", content=chunks(), headers=AUTH)
     assert response.status_code == 413
 
 

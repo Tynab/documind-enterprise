@@ -90,12 +90,12 @@ def database_ready():
             pytest.fail("PostgreSQL with pgvector is required but unreachable.")
         pytest.skip("PostgreSQL with pgvector is not reachable (set TEST_DATABASE_*).")
 
-    from app.database import Base, engine
+    from app.database import engine
     from app.main import init_database
 
     with engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        Base.metadata.drop_all(bind=connection)
+        connection.execute(text("DROP SCHEMA public CASCADE"))
+        connection.execute(text("CREATE SCHEMA public"))
     init_database()
     return engine
 
@@ -119,7 +119,7 @@ def fakes(monkeypatch):
 def client(database_ready, fakes):
     from fastapi.testclient import TestClient
 
-    from app.api.routes import auth, chat
+    from app.api.routes import auth, chat, documents
     from app.database import Base, engine
     from app.main import app
     from app.seed import seed_database
@@ -131,7 +131,12 @@ def client(database_ready, fakes):
 
     with SessionLocal() as session:
         seed_database(session)
-    for limiter in (auth.login_limiter, auth.login_ip_limiter, chat.chat_limiter):
+    for limiter in (
+        auth.login_limiter,
+        auth.login_ip_limiter,
+        chat.chat_limiter,
+        documents.upload_limiter,
+    ):
         limiter.reset()
 
     with TestClient(app) as test_client:

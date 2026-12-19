@@ -5,8 +5,8 @@ from datetime import date
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
-from sqlalchemy import func, select, update
-from sqlalchemy.orm import joinedload
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.access import can_manage_document, document_access_filter
 from app.config import settings
@@ -15,15 +15,27 @@ from app.models import (
     AuditLog,
     Department,
     Document,
+    DocumentPermission,
     DocumentStatus,
     DocumentVisibility,
+    PermissionLevel,
     User,
     UserRole,
 )
-from app.schemas import DocumentListResponse, DocumentRead, DownloadUrlResponse
+from app.rate_limit import SlidingWindowLimiter, enforce
+from app.schemas import (
+    DocumentListResponse,
+    DocumentRead,
+    DocumentShareGrant,
+    DocumentShareRead,
+    DocumentShareUpdate,
+    DownloadUrlResponse,
+)
+from app.seed import stale_before
 from app.services.extractor import CONTENT_TYPES, SUPPORTED_EXTENSIONS
 from app.services.ingestion import process_document
 from app.services.storage import get_storage
+from app.text_search import escape_like
 
 logger = logging.getLogger("documind.documents")
 
@@ -32,10 +44,16 @@ router = APIRouter(prefix="/documents", tags=["Documents"])
 DOCUMENT_TYPES = {"incoming", "outgoing", "policy", "contract", "report", "other"}
 SECURITY_LEVELS = {"internal", "confidential", "restricted"}
 BUSY_STATUSES = {DocumentStatus.UPLOADED.value, DocumentStatus.PROCESSING.value}
+# Confidential and restricted documents may not be published company-wide.
+COMPANY_WIDE_LEVELS = {"internal"}
+
+# Uploads and reprocessing each cost an embedding run.
+upload_limiter = SlidingWindowLimiter(settings.upload_rate_limit_per_minute)
 
 
-def _escape_like(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+def _with_can_manage(user: User, document: Document) -> Document:
+    document.can_manage = can_manage_document(user, document)
+    return document
 
 
 def _clean_optional(value: str | None, max_length: int, label: str) -> str | None:
@@ -66,7 +84,7 @@ def _get_accessible_document(
     document = result.unique().scalar_one_or_none()
     if not document:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
-    return document
+    return _with_can_manage(current_user, document)
 
 
 @router.get("", response_model=DocumentListResponse)
@@ -83,7 +101,7 @@ def list_documents(
     page_size = min(max(1, page_size), 100)
     filters = [document_access_filter(current_user)]
     if search and search.strip():
-        term = f"%{_escape_like(search.strip()[:200])}%"
+        term = f"%{escape_like(search.strip()[:200])}%"
         filters.append(
             Document.title.ilike(term, escape="\\")
             | Document.document_number.ilike(term, escape="\\")
@@ -102,6 +120,7 @@ def list_documents(
             .options(
                 joinedload(Document.department),
                 joinedload(Document.owner).joinedload(User.department),
+                selectinload(Document.permissions),
             )
             .where(*filters)
             .order_by(Document.created_at.desc(), Document.id)
@@ -110,7 +129,9 @@ def list_documents(
         ).all()
     )
     return DocumentListResponse(
-        items=[DocumentRead.model_validate(item) for item in items],
+        items=[
+            DocumentRead.model_validate(_with_can_manage(current_user, item)) for item in items
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -135,6 +156,7 @@ def upload_document(
 ) -> Document:
     # A plain ``def`` handler runs in the threadpool, so the blocking S3 upload
     # and database calls below do not stall other requests.
+    enforce(upload_limiter, str(current_user.id))
     extension = Path(file.filename or "").suffix.lower()
     if extension not in SUPPORTED_EXTENSIONS:
         raise HTTPException(
@@ -152,6 +174,14 @@ def upload_document(
         raise HTTPException(status_code=422, detail="Mức độ bảo mật không hợp lệ.")
     if visibility not in {item.value for item in DocumentVisibility}:
         raise HTTPException(status_code=422, detail="Phạm vi tài liệu không hợp lệ.")
+    if (
+        visibility == DocumentVisibility.COMPANY.value
+        and security_level not in COMPANY_WIDE_LEVELS
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Tài liệu bảo mật hoặc hạn chế không thể chia sẻ toàn doanh nghiệp.",
+        )
     if issued_at and due_at and due_at < issued_at:
         raise HTTPException(status_code=422, detail="Hạn xử lý phải sau ngày ban hành.")
 
@@ -240,6 +270,7 @@ def upload_document(
         .where(Document.id == document_id)
     )
     background_tasks.add_task(process_document, document_id)
+    document.can_manage = True
     return document
 
 
@@ -293,10 +324,15 @@ def reprocess_document(
     document = _get_accessible_document(database, current_user, document_id)
     if not can_manage_document(current_user, document):
         raise HTTPException(status_code=403, detail="Bạn không có quyền xử lý lại.")
-    # Conditional update so two clicks cannot start two ingestion jobs.
+    enforce(upload_limiter, str(current_user.id))
+    # Conditional update so two clicks cannot start two ingestion jobs. A busy
+    # document that has not moved for a long time is treated as abandoned.
     claimed = database.execute(
         update(Document)
-        .where(Document.id == document.id, Document.status.not_in(BUSY_STATUSES))
+        .where(
+            Document.id == document.id,
+            or_(Document.status.not_in(BUSY_STATUSES), Document.updated_at < stale_before()),
+        )
         .values(status=DocumentStatus.UPLOADED.value, status_message="Đang chờ xử lý lại.")
     ).rowcount
     if not claimed:
@@ -313,7 +349,7 @@ def reprocess_document(
     database.commit()
     database.refresh(document)
     background_tasks.add_task(process_document, document.id)
-    return document
+    return _with_can_manage(current_user, document)
 
 
 @router.delete("/{document_id}", status_code=204)
@@ -340,3 +376,151 @@ def delete_document(
     # Remove the file after the record is gone: a leftover object is harmless,
     # a record pointing at a missing file is not.
     _delete_object_quietly(s3_key)
+
+
+def _share_read(database: DatabaseDependency, document: Document) -> DocumentShareRead:
+    grants = list(
+        database.scalars(
+            select(DocumentPermission).where(DocumentPermission.document_id == document.id)
+        ).all()
+    )
+    user_ids = [grant.grantee_id for grant in grants if grant.grantee_type == "user"]
+    department_ids = [
+        grant.grantee_id for grant in grants if grant.grantee_type == "department"
+    ]
+    emails = dict(
+        database.execute(select(User.id, User.email).where(User.id.in_(user_ids))).all()
+    ) if user_ids else {}
+    names = dict(
+        database.execute(
+            select(Department.id, Department.name).where(Department.id.in_(department_ids))
+        ).all()
+    ) if department_ids else {}
+    return DocumentShareRead(
+        visibility=document.visibility,
+        grants=[
+            DocumentShareGrant(
+                grantee_type=grant.grantee_type,
+                grantee_id=grant.grantee_id,
+                label=(emails if grant.grantee_type == "user" else names).get(
+                    grant.grantee_id, str(grant.grantee_id)
+                ),
+                permission=grant.permission,
+            )
+            for grant in sorted(grants, key=lambda item: (item.grantee_type, str(item.grantee_id)))
+        ],
+    )
+
+
+def _get_manageable_document(
+    database: DatabaseDependency, current_user: CurrentUser, document_id: uuid.UUID
+) -> Document:
+    document = _get_accessible_document(database, current_user, document_id)
+    if not document.can_manage:
+        raise HTTPException(status_code=403, detail="Bạn không có quyền chia sẻ tài liệu này.")
+    return document
+
+
+@router.get("/{document_id}/sharing", response_model=DocumentShareRead)
+def get_sharing(
+    document_id: uuid.UUID,
+    database: DatabaseDependency,
+    current_user: CurrentUser,
+) -> DocumentShareRead:
+    document = _get_manageable_document(database, current_user, document_id)
+    return _share_read(database, document)
+
+
+@router.put("/{document_id}/sharing", response_model=DocumentShareRead)
+def update_sharing(
+    document_id: uuid.UUID,
+    payload: DocumentShareUpdate,
+    database: DatabaseDependency,
+    current_user: CurrentUser,
+) -> DocumentShareRead:
+    """Replace the list of departments and people the document is shared with.
+
+    Grants add to what the document's scope already allows; they never widen a
+    private document to its whole department.
+    """
+    document = _get_manageable_document(database, current_user, document_id)
+    if document.security_level == "restricted" and (payload.department_ids or payload.user_emails):
+        raise HTTPException(
+            status_code=422, detail="Tài liệu hạn chế không thể chia sẻ ra ngoài phòng ban."
+        )
+    if (
+        payload.permission == PermissionLevel.MANAGE.value
+        and current_user.role == UserRole.EMPLOYEE.value
+        and document.owner_id != current_user.id
+    ):
+        raise HTTPException(
+            status_code=403, detail="Chỉ chủ tài liệu hoặc quản lý được trao quyền quản lý."
+        )
+
+    department_ids = set(payload.department_ids) - {document.department_id}
+    if department_ids:
+        found = set(
+            database.scalars(select(Department.id).where(Department.id.in_(department_ids))).all()
+        )
+        if found != department_ids:
+            raise HTTPException(status_code=422, detail="Có phòng ban không tồn tại.")
+
+    emails = {email.lower() for email in payload.user_emails}
+    users = (
+        dict(
+            database.execute(
+                select(User.email, User.id).where(
+                    User.email.in_(emails), User.is_active.is_(True)
+                )
+            ).all()
+        )
+        if emails
+        else {}
+    )
+    missing = sorted(emails - set(users))
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Không tìm thấy tài khoản đang hoạt động: {', '.join(missing)}.",
+        )
+
+    database.execute(
+        DocumentPermission.__table__.delete().where(
+            DocumentPermission.document_id == document.id
+        )
+    )
+    for department_id in department_ids:
+        database.add(
+            DocumentPermission(
+                document_id=document.id,
+                grantee_type="department",
+                grantee_id=department_id,
+                permission=payload.permission,
+            )
+        )
+    for user_id in set(users.values()) - {document.owner_id}:
+        database.add(
+            DocumentPermission(
+                document_id=document.id,
+                grantee_type="user",
+                grantee_id=user_id,
+                permission=payload.permission,
+            )
+        )
+
+    database.add(
+        AuditLog(
+            user_id=current_user.id,
+            action="document.share",
+            resource_type="document",
+            resource_id=document.id,
+            details={
+                "department_ids": sorted(str(item) for item in department_ids),
+                "user_emails": sorted(users),
+                "permission": payload.permission,
+            },
+        )
+    )
+    database.commit()
+    database.refresh(document)
+    return _share_read(database, document)

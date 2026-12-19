@@ -12,9 +12,11 @@ from app.schemas import (
     AdminUserCreate,
     AdminUserListResponse,
     AdminUserRead,
+    AdminUserStats,
     AdminUserUpdate,
 )
 from app.security import hash_password
+from app.text_search import escape_like
 
 router = APIRouter(prefix="/admin/users", tags=["Admin - Users"])
 
@@ -75,8 +77,10 @@ def list_users(
     filters = []
 
     if search and search.strip():
-        term = f"%{search.strip()}%"
-        filters.append(or_(User.full_name.ilike(term), User.email.ilike(term)))
+        term = f"%{escape_like(search.strip()[:200])}%"
+        filters.append(
+            or_(User.full_name.ilike(term, escape="\\"), User.email.ilike(term, escape="\\"))
+        )
     if role:
         if role not in {item.value for item in UserRole}:
             raise HTTPException(status_code=422, detail="Vai trò không hợp lệ.")
@@ -97,11 +101,37 @@ def list_users(
             .limit(page_size)
         ).all()
     )
+    stats_row = database.execute(
+        select(
+            func.count(User.id),
+            func.count(User.id).filter(User.is_active.is_(True)),
+            func.count(User.id).filter(User.role == UserRole.MANAGER.value),
+            func.count(User.id).filter(User.role == UserRole.ADMIN.value),
+        )
+    ).one()
     return AdminUserListResponse(
         items=[AdminUserRead.model_validate(user) for user in users],
         total=total,
         page=page,
         page_size=page_size,
+        stats=AdminUserStats(
+            total=stats_row[0], active=stats_row[1], managers=stats_row[2], admins=stats_row[3]
+        ),
+    )
+
+
+def _other_active_admins(database: DatabaseDependency, user_id: uuid.UUID) -> int:
+    # Lock admin rows so two admins cannot demote or lock each other at once.
+    return len(
+        database.scalars(
+            select(User.id)
+            .where(
+                User.role == UserRole.ADMIN.value,
+                User.is_active.is_(True),
+                User.id != user_id,
+            )
+            .with_for_update()
+        ).all()
     )
 
 
@@ -169,6 +199,15 @@ def update_user(
                 status_code=422, detail="Bạn không thể tự gỡ quyền admin của mình."
             )
 
+    loses_admin = user.role == UserRole.ADMIN.value and user.is_active and (
+        payload.is_active is False
+        or (payload.role is not None and payload.role != UserRole.ADMIN.value)
+    )
+    if loses_admin and _other_active_admins(database, user.id) == 0:
+        raise HTTPException(
+            status_code=422, detail="Hệ thống phải còn ít nhất một quản trị viên đang hoạt động."
+        )
+
     next_role = payload.role or user.role
     if "department_id" in payload.model_fields_set:
         next_department_id = payload.department_id
@@ -189,11 +228,16 @@ def update_user(
         user.email = normalized_email
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
+    revoke_tokens = (payload.role is not None and payload.role != user.role) or (
+        payload.is_active is False and user.is_active
+    )
     if payload.role is not None:
         user.role = payload.role
     user.department_id = department.id if department else None
     if payload.is_active is not None:
         user.is_active = payload.is_active
+    if revoke_tokens:
+        user.token_version += 1
 
     after = {
         "email": user.email,
@@ -224,6 +268,8 @@ def reset_password(
 ) -> None:
     user = _get_user_or_404(database, user_id)
     user.hashed_password = hash_password(payload.new_password)
+    # Sessions opened with the old password stop working.
+    user.token_version += 1
     database.add(
         AuditLog(
             user_id=admin.id,

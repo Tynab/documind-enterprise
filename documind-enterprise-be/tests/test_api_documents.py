@@ -46,12 +46,23 @@ def test_upload_rejects_unsupported_and_invalid_fields(client, finance_headers):
     )
 
 
-def test_upload_size_limit_is_enforced_before_authentication(client):
+def test_anonymous_upload_is_refused_before_reading_the_body(client):
     big = "a" * (3 * 1024 * 1024)
     response = client.post(
         "/api/v1/documents",
         data={"title": "Lớn"},
         files={"file": ("big.txt", big.encode(), "text/plain")},
+    )
+    assert response.status_code == 401
+
+
+def test_upload_size_limit_is_enforced_before_token_check(client):
+    big = "a" * (3 * 1024 * 1024)
+    response = client.post(
+        "/api/v1/documents",
+        data={"title": "Lớn"},
+        files={"file": ("big.txt", big.encode(), "text/plain")},
+        headers={"Authorization": "Bearer not-checked-yet"},
     )
     assert response.status_code == 413
 
@@ -144,18 +155,52 @@ def test_document_without_text_is_marked(client, finance_headers):
     assert detail["status"] == "no_text"
 
 
-def test_interrupted_documents_are_recovered_on_startup(client, finance_headers):
-    from app.database import SessionLocal
-    from app.main import init_database
-    from app.models import Document
+def _set_status(document_id, status, minutes_ago=0):
+    from sqlalchemy import text
 
-    document_id = upload(client, finance_headers).json()["id"]
-    with SessionLocal() as session:
-        session.get(Document, document_id).status = "processing"
-        session.commit()
+    from app.database import engine
+
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "UPDATE documents SET status = :status, "
+                "updated_at = now() - make_interval(mins => :minutes) WHERE id = :id"
+            ),
+            {"status": status, "minutes": minutes_ago, "id": document_id},
+        )
+
+
+def test_interrupted_documents_are_recovered_on_startup(client, finance_headers):
+    from app.main import init_database
+
+    stale_id = upload(client, finance_headers).json()["id"]
+    live_id = upload(client, finance_headers, title="Đang chạy").json()["id"]
+    _set_status(stale_id, "processing", minutes_ago=120)
+    # Recent work may belong to another API instance that is still running it.
+    _set_status(live_id, "processing", minutes_ago=1)
     init_database()
-    detail = client.get(f"/api/v1/documents/{document_id}", headers=finance_headers).json()
-    assert detail["status"] == "failed"
+    get = lambda doc_id: client.get(  # noqa: E731
+        f"/api/v1/documents/{doc_id}", headers=finance_headers
+    ).json()["status"]
+    assert get(stale_id) == "failed"
+    assert get(live_id) == "processing"
+
+
+def test_stale_processing_document_can_be_reprocessed(client, finance_headers):
+    document_id = upload(client, finance_headers).json()["id"]
+    _set_status(document_id, "processing", minutes_ago=120)
+    response = client.post(f"/api/v1/documents/{document_id}/reprocess", headers=finance_headers)
+    assert response.status_code == 202
+
+
+def test_second_ingestion_job_does_not_run(client, finance_headers, fakes):
+    from app.services.ingestion import process_document
+
+    embeddings, _ = fakes
+    document_id = upload(client, finance_headers).json()["id"]
+    calls = embeddings.document_calls
+    process_document(document_id)  # already ready: nothing to claim
+    assert embeddings.document_calls == calls
 
 
 def test_dashboard_counts_only_accessible_documents(client, finance_headers, hr_headers):

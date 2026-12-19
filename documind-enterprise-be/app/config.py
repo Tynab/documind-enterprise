@@ -46,7 +46,11 @@ class Settings(BaseSettings):
 
     # In-process rate limits (per API instance).
     login_rate_limit_per_minute: int = Field(default=10, ge=1)
+    # Per client IP across all emails. Behind a reverse proxy, set uvicorn's
+    # FORWARDED_ALLOW_IPS to the proxy's address so this sees real client IPs.
+    login_ip_rate_limit_per_minute: int = Field(default=50, ge=1)
     chat_rate_limit_per_minute: int = Field(default=20, ge=1)
+    upload_rate_limit_per_minute: int = Field(default=30, ge=1)
 
     # Leave endpoint blank for Amazon S3. It only exists to support explicit
     # AWS-compatible endpoints in isolated test environments.
@@ -79,6 +83,18 @@ class Settings(BaseSettings):
     # Hard caps so a single upload cannot exhaust memory or embedding budget.
     max_extracted_characters: int = Field(default=2_000_000, ge=1000)
     max_chunks_per_document: int = Field(default=2000, ge=1)
+    # A DOCX is a zip: refuse ones whose XML would expand past this before parsing.
+    max_docx_uncompressed_mb: int = Field(default=40, ge=1, le=1000)
+    max_pdf_pages: int = Field(default=2000, ge=1)
+    # A job that has not moved for this long is considered dead (restart, crash),
+    # so the document can be reprocessed.
+    ingestion_stale_minutes: int = Field(default=30, ge=1)
+
+    # Retrieval quality: ignore chunks further than this cosine distance, send the
+    # last few messages of the conversation, and widen the HNSW candidate list.
+    rag_max_distance: float = Field(default=0.85, gt=0, le=2)
+    rag_history_messages: int = Field(default=6, ge=0, le=20)
+    hnsw_ef_search: int = Field(default=100, ge=10, le=1000)
 
     @property
     def is_production(self) -> bool:
@@ -103,6 +119,8 @@ class Settings(BaseSettings):
             problems.append("cần đặt cả BOOTSTRAP_ADMIN_EMAIL và BOOTSTRAP_ADMIN_PASSWORD")
         if self.bootstrap_admin_password and len(self.bootstrap_admin_password) < 12:
             problems.append("BOOTSTRAP_ADMIN_PASSWORD phải dài ít nhất 12 ký tự")
+        if self.bootstrap_admin_password and len(self.bootstrap_admin_password.encode()) > 72:
+            problems.append("BOOTSTRAP_ADMIN_PASSWORD không được dài quá 72 byte")
         if problems:
             raise ValueError(
                 "Cấu hình production không an toàn: "
