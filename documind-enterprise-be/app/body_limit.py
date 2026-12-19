@@ -13,12 +13,13 @@ class BodySizeLimitMiddleware:
         self.upload_max = max_body_bytes
         self.default_max = default_max_bytes
 
-    def _limit_for(self, scope: Scope) -> int:
+    @staticmethod
+    def _is_upload(scope: Scope) -> bool:
         path: str = scope.get("path", "")
-        method: str = scope.get("method", "")
-        if method == "POST" and path.rstrip("/").endswith("/documents"):
-            return self.upload_max
-        return self.default_max
+        return scope.get("method") == "POST" and path.rstrip("/").endswith("/documents")
+
+    def _limit_for(self, scope: Scope) -> int:
+        return self.upload_max if self._is_upload(scope) else self.default_max
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -26,6 +27,14 @@ class BodySizeLimitMiddleware:
             return
 
         limit = self._limit_for(scope)
+        headers = dict(scope.get("headers", []))
+        # Uploads are only for signed-in users: answer anonymous ones before
+        # accepting up to the full file limit (the token is still verified later).
+        if self._is_upload(scope) and not headers.get(b"authorization", b"").lower().startswith(
+            b"bearer "
+        ):
+            await _send_json(send, 401, '{"detail":"Bạn cần đăng nhập để tải tài liệu."}')
+            return
         for name, value in scope.get("headers", []):
             if name == b"content-length":
                 try:
@@ -81,11 +90,15 @@ class _BodyTooLarge(Exception):
 
 
 async def _reject(send: Send) -> None:
-    body = '{"detail":"Dữ liệu gửi lên vượt quá giới hạn cho phép."}'.encode()
+    await _send_json(send, 413, '{"detail":"Dữ liệu gửi lên vượt quá giới hạn cho phép."}')
+
+
+async def _send_json(send: Send, status: int, payload: str) -> None:
+    body = payload.encode()
     await send(
         {
             "type": "http.response.start",
-            "status": 413,
+            "status": status,
             "headers": [
                 (b"content-type", b"application/json; charset=utf-8"),
                 (b"content-length", str(len(body)).encode()),

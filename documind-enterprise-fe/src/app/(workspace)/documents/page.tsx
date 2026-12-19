@@ -10,17 +10,17 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 
+import { ShareDialog } from "@/components/share-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { apiFetch, getErrorMessage } from "@/lib/api";
-import { useAuth } from "@/lib/auth-context";
 import { documentTypeLabel, formatBytes, formatDate } from "@/lib/format";
-import { canManageDocument } from "@/lib/permissions";
 import type { DocumentList, DocumentRecord } from "@/lib/types";
 
 const PAGE_SIZE = 20;
@@ -43,7 +43,6 @@ function DocumentsFromUrl() {
 }
 
 function DocumentsView({ initialSearch }: { initialSearch: string }) {
-  const { user } = useAuth();
   const [documents, setDocuments] = useState<DocumentList | null>(null);
   const [search, setSearch] = useState(initialSearch);
   const [status, setStatus] = useState("");
@@ -51,20 +50,29 @@ function DocumentsView({ initialSearch }: { initialSearch: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<DocumentRecord | null>(null);
+  const latestLoad = useRef(0);
 
   const loadDocuments = useCallback(
     async (quiet = false) => {
+      // Only the newest request may update the list: a slow poll that started
+      // with older filters must not overwrite a newer answer.
+      const requestId = ++latestLoad.current;
       if (!quiet) setLoading(true);
       const params = new URLSearchParams({ page: String(page), page_size: String(PAGE_SIZE) });
       if (search.trim()) params.set("search", search.trim());
       if (status) params.set("status", status);
       try {
-        setDocuments(await apiFetch<DocumentList>(`/documents?${params.toString()}`));
+        const data = await apiFetch<DocumentList>(`/documents?${params.toString()}`);
+        if (requestId !== latestLoad.current) return;
+        setDocuments(data);
         if (!quiet) setError("");
       } catch (caught) {
-        if (!quiet) setError(getErrorMessage(caught, "Không thể tải danh sách tài liệu."));
+        if (requestId === latestLoad.current && !quiet) {
+          setError(getErrorMessage(caught, "Không thể tải danh sách tài liệu."));
+        }
       } finally {
-        if (!quiet) setLoading(false);
+        if (requestId === latestLoad.current && !quiet) setLoading(false);
       }
     },
     [page, search, status],
@@ -79,8 +87,18 @@ function DocumentsView({ initialSearch }: { initialSearch: string }) {
   const hasBusyDocuments = documents?.items.some((item) => BUSY_STATUSES.has(item.status));
   useEffect(() => {
     if (!hasBusyDocuments) return;
-    const timer = window.setInterval(() => void loadDocuments(true), POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    // Chained timeouts: the next poll starts only after the previous answer.
+    let timer = 0;
+    let stopped = false;
+    const poll = async () => {
+      await loadDocuments(true);
+      if (!stopped) timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+    };
+    timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   }, [hasBusyDocuments, loadDocuments]);
 
   const totalPages = Math.max(1, Math.ceil((documents?.total ?? 0) / PAGE_SIZE));
@@ -100,7 +118,9 @@ function DocumentsView({ initialSearch }: { initialSearch: string }) {
   const downloadDocument = (document: DocumentRecord) =>
     runAction(document, async () => {
       const result = await apiFetch<{ url: string }>(`/documents/${document.id}/download`);
-      window.open(result.url, "_blank", "noopener,noreferrer");
+      // The link answers with "Content-Disposition: attachment", so this
+      // downloads without leaving the page; a popup after an await is blocked.
+      window.location.assign(result.url);
     });
 
   const reprocessDocument = (document: DocumentRecord) =>
@@ -152,7 +172,7 @@ function DocumentsView({ initialSearch }: { initialSearch: string }) {
         {loading && !documents ? (
           <div className="table-loading">Đang tải kho tài liệu…</div>
         ) : documents?.items.length ? documents.items.map((document) => {
-          const manageable = user ? canManageDocument(user, document) : false;
+          const manageable = document.can_manage;
           const busy = busyId === document.id;
           return (
             <div className="document-table-row" key={document.id}>
@@ -176,6 +196,9 @@ function DocumentsView({ initialSearch }: { initialSearch: string }) {
                   <button onClick={() => void reprocessDocument(document)} disabled={busy} title="Xử lý lại" aria-label={`Xử lý lại ${document.title}`}><RotateCcw size={17} /></button>
                 )}
                 {manageable && (
+                  <button onClick={() => setSharing(document)} disabled={busy} title="Chia sẻ" aria-label={`Chia sẻ ${document.title}`}><Share2 size={17} /></button>
+                )}
+                {manageable && (
                   <button onClick={() => void deleteDocument(document)} disabled={busy} title="Xóa tài liệu" aria-label={`Xóa ${document.title}`} className="danger"><Trash2 size={17} /></button>
                 )}
               </div>
@@ -185,6 +208,8 @@ function DocumentsView({ initialSearch }: { initialSearch: string }) {
           <div className="empty-state"><div className="empty-icon"><FileText size={29} /></div><h3>Chưa có tài liệu phù hợp</h3><p>Thay đổi bộ lọc hoặc tải tài liệu đầu tiên lên hệ thống.</p><Link href="/upload" className="primary-button"><Plus size={17} /> Tải tài liệu</Link></div>
         )}
       </section>
+
+      {sharing && <ShareDialog document={sharing} onClose={() => setSharing(null)} />}
 
       {totalPages > 1 && (
         <nav className="pagination" aria-label="Phân trang">

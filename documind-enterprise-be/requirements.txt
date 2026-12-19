@@ -13,3 +13,4 @@ pypdf>=5.8,<7
 python-docx>=1.2,<2
 langchain-text-splitters>=0.3,<2
 langchain-openai>=0.3,<2
+alembic>=1.16,<2

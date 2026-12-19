@@ -48,7 +48,13 @@ def document_access_filter(user: User):
         shared_permission,
     ]
     if user.role == UserRole.MANAGER.value and user.department_id is not None:
-        common_access.append(Document.department_id == user.department_id)
+        # Managers oversee their department, but "private" stays with its owner.
+        common_access.append(
+            and_(
+                Document.department_id == user.department_id,
+                Document.visibility != DocumentVisibility.PRIVATE.value,
+            )
+        )
     return or_(*common_access)
 
 
@@ -59,6 +65,7 @@ def can_manage_document(user: User, document: Document) -> bool:
         user.role == UserRole.MANAGER.value
         and user.department_id is not None
         and document.department_id == user.department_id
+        and document.visibility != DocumentVisibility.PRIVATE.value
     ):
         return True
     return any(

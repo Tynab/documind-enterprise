@@ -14,7 +14,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 # One bucket per (IP, email) against password guessing on one account, and a
 # wider per-IP bucket against one password tried across many emails.
 login_limiter = SlidingWindowLimiter(settings.login_rate_limit_per_minute)
-login_ip_limiter = SlidingWindowLimiter(settings.login_rate_limit_per_minute * 5)
+login_ip_limiter = SlidingWindowLimiter(settings.login_ip_rate_limit_per_minute)
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -40,7 +40,7 @@ def login(
         raise HTTPException(status_code=403, detail="Tài khoản đã bị vô hiệu hóa.")
 
     return TokenResponse(
-        access_token=create_access_token(str(user.id)),
+        access_token=create_access_token(str(user.id), user.token_version),
         user=UserPublic.model_validate(user),
     )
 
@@ -48,3 +48,10 @@ def login(
 @router.get("/me", response_model=UserPublic)
 def me(current_user: CurrentUser) -> User:
     return current_user
+
+
+@router.post("/logout", status_code=204)
+def logout(current_user: CurrentUser, database: DatabaseDependency) -> None:
+    """Sign out everywhere: every token issued so far stops working."""
+    current_user.token_version += 1
+    database.commit()

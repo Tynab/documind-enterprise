@@ -16,7 +16,10 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+
+import { DepartmentsPanel } from "@/components/departments-panel";
+import { Modal } from "@/components/modal";
 
 import { apiFetch, getErrorMessage as describeError } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -63,6 +66,8 @@ export default function AdminUsersPage() {
   const [saving, setSaving] = useState(false);
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
   const [newPassword, setNewPassword] = useState("");
+  const [modalError, setModalError] = useState("");
+  const latestLoad = useRef(0);
 
   useEffect(() => {
     if (!authLoading && user?.role !== "admin") router.replace("/dashboard");
@@ -70,6 +75,7 @@ export default function AdminUsersPage() {
 
   const loadUsers = useCallback(async () => {
     if (user?.role !== "admin") return;
+    const requestId = ++latestLoad.current;
     setLoading(true);
     setError("");
     const params = new URLSearchParams({ page_size: "100" });
@@ -77,13 +83,13 @@ export default function AdminUsersPage() {
     if (roleFilter) params.set("role", roleFilter);
     if (statusFilter) params.set("is_active", statusFilter);
     try {
-      setResult(
-        await apiFetch<AdminUserList>(`/admin/users?${params.toString()}`),
-      );
+      const data = await apiFetch<AdminUserList>(`/admin/users?${params.toString()}`);
+      // Ignore answers that arrive after a newer search was started.
+      if (requestId === latestLoad.current) setResult(data);
     } catch (requestError) {
-      setError(getErrorMessage(requestError));
+      if (requestId === latestLoad.current) setError(getErrorMessage(requestError));
     } finally {
-      setLoading(false);
+      if (requestId === latestLoad.current) setLoading(false);
     }
   }, [roleFilter, search, statusFilter, user?.role]);
 
@@ -99,14 +105,7 @@ export default function AdminUsersPage() {
     return () => window.clearTimeout(timer);
   }, [loadUsers]);
 
-  const stats = useMemo(() => {
-    const users = result?.items ?? [];
-    return {
-      active: users.filter((item) => item.is_active).length,
-      managers: users.filter((item) => item.role === "manager").length,
-      admins: users.filter((item) => item.role === "admin").length,
-    };
-  }, [result]);
+  const stats = result?.stats ?? { total: 0, active: 0, managers: 0, admins: 0 };
 
   const openCreate = () => {
     setEditingUser(null);
@@ -114,7 +113,7 @@ export default function AdminUsersPage() {
       ...emptyDraft,
       department_id: departments[0]?.id ?? "",
     });
-    setError("");
+    setModalError("");
     setEditorOpen(true);
   };
 
@@ -127,14 +126,15 @@ export default function AdminUsersPage() {
       role: account.role,
       department_id: account.department?.id ?? "",
     });
-    setError("");
+    setModalError("");
     setEditorOpen(true);
   };
 
   const submitAccount = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (saving) return;
     setSaving(true);
-    setError("");
+    setModalError("");
     const payload = {
       email: draft.email.trim(),
       full_name: draft.full_name.trim(),
@@ -159,7 +159,7 @@ export default function AdminUsersPage() {
       setEditorOpen(false);
       await loadUsers();
     } catch (requestError) {
-      setError(getErrorMessage(requestError));
+      setModalError(getErrorMessage(requestError));
     } finally {
       setSaving(false);
     }
@@ -186,9 +186,9 @@ export default function AdminUsersPage() {
 
   const submitPasswordReset = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!resetTarget) return;
+    if (!resetTarget || saving) return;
     setSaving(true);
-    setError("");
+    setModalError("");
     try {
       await apiFetch(`/admin/users/${resetTarget.id}/reset-password`, {
         method: "POST",
@@ -198,7 +198,7 @@ export default function AdminUsersPage() {
       setResetTarget(null);
       setNewPassword("");
     } catch (requestError) {
-      setError(getErrorMessage(requestError));
+      setModalError(getErrorMessage(requestError));
     } finally {
       setSaving(false);
     }
@@ -221,7 +221,7 @@ export default function AdminUsersPage() {
         </button>
       </section>
 
-      {error && <div className="notice error">{error}</div>}
+      {error && <div className="notice error" role="alert">{error}</div>}
       {success && (
         <div className="notice success">
           <CheckCircle2 size={16} />
@@ -235,7 +235,7 @@ export default function AdminUsersPage() {
       <section className="account-metrics" aria-label="Thống kê tài khoản">
         <article>
           <span className="account-metric-icon green"><UsersRound size={19} /></span>
-          <div><strong>{result?.total ?? 0}</strong><span>Tổng tài khoản</span></div>
+          <div><strong>{stats.total}</strong><span>Tổng tài khoản</span></div>
         </article>
         <article>
           <span className="account-metric-icon blue"><UserCheck size={19} /></span>
@@ -258,6 +258,7 @@ export default function AdminUsersPage() {
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Tìm theo tên hoặc email…"
+            aria-label="Tìm nhân viên"
           />
         </div>
         <div className="filter-control">
@@ -304,7 +305,7 @@ export default function AdminUsersPage() {
           result.items.map((account) => (
             <div className="account-table-row" key={account.id}>
               <div className="account-identity">
-                <span className="account-avatar">{account.full_name.charAt(0)}</span>
+                <span className="account-avatar" aria-hidden="true">{account.full_name.trim().charAt(0).toUpperCase()}</span>
                 <div><strong>{account.full_name}</strong><span>{account.email}</span></div>
               </div>
               <span className="account-department">
@@ -322,7 +323,7 @@ export default function AdminUsersPage() {
                   <Edit3 size={16} />
                 </button>
                 <button
-                  onClick={() => { setResetTarget(account); setNewPassword(""); setError(""); }}
+                  onClick={() => { setResetTarget(account); setNewPassword(""); setModalError(""); }}
                   aria-label={`Đặt lại mật khẩu ${account.full_name}`}
                   title="Đặt lại mật khẩu"
                 >
@@ -347,22 +348,18 @@ export default function AdminUsersPage() {
         )}
       </section>
 
+      <DepartmentsPanel
+        departments={departments}
+        onChanged={(next) => setDepartments(next)}
+      />
+
       {editorOpen && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setEditorOpen(false)}>
-          <section
-            className="account-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="account-editor-title"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <header>
-              <div>
-                <span className="eyebrow">{editingUser ? "Cập nhật quyền" : "Tài khoản mới"}</span>
-                <h2 id="account-editor-title">{editingUser ? "Chỉnh sửa nhân viên" : "Thêm nhân viên"}</h2>
-              </div>
-              <button onClick={() => setEditorOpen(false)} aria-label="Đóng"><X size={19} /></button>
-            </header>
+        <Modal
+          titleId="account-editor-title"
+          eyebrow={editingUser ? "Cập nhật quyền" : "Tài khoản mới"}
+          title={editingUser ? "Chỉnh sửa nhân viên" : "Thêm nhân viên"}
+          onClose={() => setEditorOpen(false)}
+        >
             <form onSubmit={submitAccount}>
               <div className="account-form-grid">
                 <label>
@@ -441,6 +438,7 @@ export default function AdminUsersPage() {
                   {draft.role === "employee" && "Nhân viên chỉ truy cập tài liệu theo phạm vi và quyền được chia sẻ."}
                 </span>
               </div>
+              {modalError && <div className="notice error modal-error" role="alert">{modalError}</div>}
               <footer>
                 <button type="button" className="secondary-button" onClick={() => setEditorOpen(false)}>Hủy</button>
                 <button className="primary-button" disabled={saving}>
@@ -448,33 +446,23 @@ export default function AdminUsersPage() {
                 </button>
               </footer>
             </form>
-          </section>
-        </div>
+        </Modal>
       )}
 
       {resetTarget && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setResetTarget(null)}>
-          <section
-            className="account-modal password-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="password-reset-title"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <header>
-              <div>
-                <span className="eyebrow">Bảo mật tài khoản</span>
-                <h2 id="password-reset-title">Đặt lại mật khẩu</h2>
-              </div>
-              <button onClick={() => setResetTarget(null)} aria-label="Đóng"><X size={19} /></button>
-            </header>
+        <Modal
+          titleId="password-reset-title"
+          eyebrow="Bảo mật tài khoản"
+          title="Đặt lại mật khẩu"
+          className="password-modal"
+          onClose={() => setResetTarget(null)}
+        >
             <form onSubmit={submitPasswordReset}>
               <p className="password-target">Tạo mật khẩu mới cho <strong>{resetTarget.email}</strong>.</p>
               <label className="password-field">
                 Mật khẩu mới
                 <input
                   required
-                  autoFocus
                   type="password"
                   minLength={8}
                   value={newPassword}
@@ -482,6 +470,8 @@ export default function AdminUsersPage() {
                   placeholder="Tối thiểu 8 ký tự"
                 />
               </label>
+              <p className="password-target">Mọi phiên đăng nhập hiện tại của tài khoản này sẽ bị đăng xuất.</p>
+              {modalError && <div className="notice error modal-error" role="alert">{modalError}</div>}
               <footer>
                 <button type="button" className="secondary-button" onClick={() => setResetTarget(null)}>Hủy</button>
                 <button className="primary-button" disabled={saving}>
@@ -489,8 +479,7 @@ export default function AdminUsersPage() {
                 </button>
               </footer>
             </form>
-          </section>
-        </div>
+        </Modal>
       )}
     </div>
   );

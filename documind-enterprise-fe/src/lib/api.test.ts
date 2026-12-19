@@ -12,12 +12,12 @@ describe("errorMessageFromPayload", () => {
   it("turns FastAPI validation lists into one string", () => {
     const payload = {
       detail: [
-        { loc: ["body", "password"], msg: "String should have at least 8 characters" },
-        { loc: ["body"], msg: "Value error, bad input" },
+        { loc: ["body", "password"], msg: "Mật khẩu phải có ít nhất 8 ký tự" },
+        { loc: ["body"], msg: "Value error, Dữ liệu không hợp lệ" },
       ],
     };
     expect(errorMessageFromPayload(payload, 422)).toBe(
-      "password: String should have at least 8 characters; bad input",
+      "Mật khẩu phải có ít nhất 8 ký tự; Dữ liệu không hợp lệ",
     );
   });
 
@@ -64,6 +64,22 @@ describe("apiFetch", () => {
     await expect(apiFetch("/auth/me")).rejects.toMatchObject({ status: 401, message: "Hết hạn" });
     expect(storage.has("documind_access_token")).toBe(false);
     expect(events).toEqual([UNAUTHORIZED_EVENT]);
+  });
+
+  it("signs out on 401 even when this tab sent no token (signed out elsewhere)", async () => {
+    installWindow();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    await expect(apiFetch("/documents")).rejects.toMatchObject({ status: 401 });
+    expect(events).toEqual([UNAUTHORIZED_EVENT]);
+  });
+
+  it("keeps the session on temporary server errors", async () => {
+    installWindow();
+    storage.set("documind_access_token", "valid");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+    await expect(apiFetch("/auth/me")).rejects.toMatchObject({ status: 503 });
+    expect(storage.get("documind_access_token")).toBe("valid");
+    expect(events).toEqual([]);
   });
 
   it("does not sign out on a failed login", async () => {

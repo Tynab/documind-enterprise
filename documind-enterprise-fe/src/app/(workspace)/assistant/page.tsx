@@ -130,7 +130,11 @@ export default function AssistantPage() {
         </div>
 
         <form className="chat-composer" onSubmit={ask}>
-          <textarea ref={inputRef} maxLength={4000} aria-label="Câu hỏi" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); ask(); } }} placeholder="Hỏi về công văn, chính sách, hợp đồng…" rows={1} />
+          <textarea ref={inputRef} maxLength={4000} aria-label="Câu hỏi" value={question} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => {
+            // Vietnamese input methods use Enter to finish a word; never send mid-composition.
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); ask(); }
+          }} placeholder="Hỏi về công văn, chính sách, hợp đồng…" rows={1} />
           <button type="submit" disabled={!question.trim() || submitting} aria-label="Gửi câu hỏi"><ArrowUp size={19} /></button>
           <span>Enter để gửi · Shift + Enter để xuống dòng</span>
         </form>

@@ -49,16 +49,32 @@ def _set_status(document_id: uuid.UUID, status: str, message: str) -> None:
         database.commit()
 
 
+def claim_document(database, document_id: uuid.UUID) -> bool:
+    """Move uploaded -> processing atomically; only one job can win."""
+    claimed = database.execute(
+        update(Document)
+        .where(
+            Document.id == document_id,
+            Document.status == DocumentStatus.UPLOADED.value,
+        )
+        .values(
+            status=DocumentStatus.PROCESSING.value,
+            status_message="Đang trích xuất và lập chỉ mục nội dung.",
+        )
+    ).rowcount
+    database.commit()
+    return bool(claimed)
+
+
 def process_document(document_id: uuid.UUID) -> None:
     database = SessionLocal()
     try:
+        if not claim_document(database, document_id):
+            logger.info("Document %s is not waiting for processing; skipping.", document_id)
+            return
         document = database.scalar(select(Document).where(Document.id == document_id))
         if not document:
             return
-
-        document.status = DocumentStatus.PROCESSING.value
-        document.status_message = "Đang trích xuất và lập chỉ mục nội dung."
-        database.commit()
 
         data = get_storage().download_bytes(document.s3_key)
         try:
@@ -66,6 +82,8 @@ def process_document(document_id: uuid.UUID) -> None:
                 data,
                 document.original_filename,
                 max_characters=settings.max_extracted_characters,
+                max_docx_bytes=settings.max_docx_uncompressed_mb * 1024 * 1024,
+                max_pdf_pages=settings.max_pdf_pages,
             )
         except ExtractionLimitError as exc:
             raise IngestionError(str(exc)) from exc

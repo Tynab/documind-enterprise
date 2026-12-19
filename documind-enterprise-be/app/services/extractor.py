@@ -1,3 +1,4 @@
+import zipfile
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -23,7 +24,27 @@ CONTENT_TYPES = {
 
 
 class ExtractionLimitError(ValueError):
-    """Raised when a file expands to more text than the configured limit."""
+    """Raised when a file expands to more content than the configured limits."""
+
+
+TOO_LARGE_MESSAGE = (
+    "Tài liệu chứa quá nhiều nội dung để lập chỉ mục. Hãy tách thành các tệp nhỏ hơn."
+)
+
+
+def check_docx_archive(data: bytes, max_uncompressed_bytes: int) -> None:
+    """Reject zip bombs before python-docx parses (and fully inflates) the XML.
+
+    The sizes come from the zip's central directory, so this check reads no
+    compressed data; the parser will refuse an entry whose real size differs.
+    """
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as archive:
+            total = sum(item.file_size for item in archive.infolist())
+            if len(archive.infolist()) > 2000 or total > max_uncompressed_bytes:
+                raise ExtractionLimitError(TOO_LARGE_MESSAGE)
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Tệp DOCX không hợp lệ.") from exc
 
 
 def _docx_text(document) -> str:
@@ -53,7 +74,11 @@ def _docx_text(document) -> str:
 
 
 def extract_text(
-    data: bytes, filename: str, max_characters: int | None = None
+    data: bytes,
+    filename: str,
+    max_characters: int | None = None,
+    max_docx_bytes: int = 40 * 1024 * 1024,
+    max_pdf_pages: int = 2000,
 ) -> list[ExtractedPage]:
     extension = Path(filename).suffix.lower()
     if extension not in SUPPORTED_EXTENSIONS:
@@ -66,19 +91,21 @@ def extract_text(
         nonlocal total
         total += len(text)
         if max_characters is not None and total > max_characters:
-            raise ExtractionLimitError(
-                "Tài liệu chứa quá nhiều nội dung để lập chỉ mục. "
-                "Hãy tách thành các tệp nhỏ hơn."
-            )
+            raise ExtractionLimitError(TOO_LARGE_MESSAGE)
         pages.append(ExtractedPage(text=text, page_number=page_number))
 
     if extension == ".pdf":
         reader = PdfReader(BytesIO(data))
+        if len(reader.pages) > max_pdf_pages:
+            raise ExtractionLimitError(
+                f"Tài liệu có hơn {max_pdf_pages} trang. Hãy tách thành các tệp nhỏ hơn."
+            )
         for index, page in enumerate(reader.pages, start=1):
             add((page.extract_text() or "").strip(), index)
         return pages
 
     if extension == ".docx":
+        check_docx_archive(data, max_docx_bytes)
         add(_docx_text(DocxDocument(BytesIO(data))), None)
         return pages
 

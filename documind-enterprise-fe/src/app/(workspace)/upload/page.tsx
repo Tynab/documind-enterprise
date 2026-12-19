@@ -69,6 +69,10 @@ export default function UploadPage() {
       return;
     }
     const form = new FormData(event.currentTarget);
+    if (form.get("visibility") === "company" && form.get("security_level") !== "internal") {
+      setError("Tài liệu bảo mật hoặc hạn chế không thể chia sẻ toàn doanh nghiệp.");
+      return;
+    }
     ["issued_at", "received_at", "due_at"].forEach((field) => {
       if (!form.get(field)) form.delete(field);
     });
@@ -133,10 +137,10 @@ export default function UploadPage() {
           </section>
 
           <section className="panel form-section">
-            <div className="section-title"><span>03</span><div><h2>Phân quyền truy cập</h2><p>Quyền được kiểm tra lại ở backend cho mỗi truy vấn.</p></div></div>
+            <div className="section-title"><span>03</span><div><h2>Phân quyền truy cập</h2><p>Quyền được kiểm tra lại ở backend cho mỗi truy vấn. Sau khi tải lên, bấm nút chia sẻ trong kho tài liệu để thêm phòng ban hoặc người được xem.</p></div></div>
             <div className="form-grid">
-              <label>Phòng ban<select name="department_id" defaultValue={user?.department?.id ?? ""} disabled={user?.role !== "admin"}><option value="">Chọn phòng ban</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select>{user?.role !== "admin" && <input type="hidden" name="department_id" value={user?.department?.id ?? ""} />}</label>
-              <label>Phạm vi<select name="visibility" defaultValue="department"><option value="private">Chỉ mình tôi</option><option value="department">Trong phòng ban</option><option value="shared">Chia sẻ có chọn lọc</option><option value="company">Toàn doanh nghiệp</option></select></label>
+              <label>Phòng ban<select key={departments.length} name="department_id" defaultValue={user?.department?.id ?? ""} disabled={user?.role !== "admin"} required={user?.role === "admin"}><option value="">Chọn phòng ban</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select>{user?.role !== "admin" && <input type="hidden" name="department_id" value={user?.department?.id ?? ""} />}</label>
+              <label>Phạm vi<select name="visibility" defaultValue="department"><option value="private">Chỉ mình tôi</option><option value="department">Trong phòng ban</option><option value="shared">Phòng ban + người được chia sẻ</option><option value="company">Toàn doanh nghiệp</option></select></label>
               <label>Mức độ bảo mật<select name="security_level" defaultValue="internal"><option value="internal">Nội bộ</option><option value="confidential">Bảo mật</option><option value="restricted">Hạn chế</option></select></label>
             </div>
           </section>

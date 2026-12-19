@@ -43,12 +43,8 @@ export function errorMessageFromPayload(payload: unknown, status = 0): string {
       .map((item) => {
         if (typeof item === "string") return item;
         if (item && typeof item === "object" && "msg" in item) {
-          const message = String((item as { msg: unknown }).msg).replace(/^Value error, /, "");
-          const location = (item as { loc?: unknown }).loc;
-          const field = Array.isArray(location) ? location.at(-1) : undefined;
-          return typeof field === "string" && field !== "body"
-            ? `${field}: ${message}`
-            : message;
+          // The API already words each message in Vietnamese with its field name.
+          return String((item as { msg: unknown }).msg).replace(/^Value error, /, "");
         }
         return "";
       })
@@ -57,6 +53,8 @@ export function errorMessageFromPayload(payload: unknown, status = 0): string {
   }
   return STATUS_MESSAGES[status] ?? FALLBACK_MESSAGE;
 }
+
+export const TOKEN_STORAGE_KEY = TOKEN_KEY;
 
 export function getToken() {
   if (typeof window === "undefined") return null;
@@ -98,9 +96,9 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     } catch {
       // Keep the status-based fallback message.
     }
-    // An expired or revoked session: sign out everywhere, except for the login
-    // request itself, whose 401 just means a wrong password.
-    if (response.status === 401 && token && !path.startsWith("/auth/login")) {
+    // An expired or revoked session (or one ended in another tab): sign out,
+    // except for the login request itself, whose 401 means a wrong password.
+    if (response.status === 401 && !path.startsWith("/auth/login")) {
       setToken(null);
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));

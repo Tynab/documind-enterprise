@@ -22,10 +22,12 @@ def make_user(role: str, department_id: uuid.UUID | None = None):
 def make_document(
     department_id: uuid.UUID,
     owner_id: uuid.UUID | None = None,
+    visibility: str = "department",
 ):
     return SimpleNamespace(
         department_id=department_id,
         owner_id=owner_id or uuid.uuid4(),
+        visibility=visibility,
         permissions=[],
     )
 
@@ -43,6 +45,13 @@ def test_manager_can_only_manage_documents_in_own_department() -> None:
 
     assert can_manage_document(manager, make_document(department_id))
     assert not can_manage_document(manager, make_document(uuid.uuid4()))
+
+
+def test_manager_cannot_manage_someone_elses_private_document() -> None:
+    department_id = uuid.uuid4()
+    manager = make_user(UserRole.MANAGER.value, department_id)
+
+    assert not can_manage_document(manager, make_document(department_id, visibility="private"))
 
 
 def test_employee_can_manage_document_they_own() -> None:

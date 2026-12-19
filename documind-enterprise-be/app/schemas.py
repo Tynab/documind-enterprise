@@ -2,7 +2,15 @@ import uuid
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+
+from app.security import password_fits_bcrypt
+
+
+def _check_password_bytes(value: str) -> str:
+    if not password_fits_bcrypt(value):
+        raise ValueError("Mật khẩu quá dài: tối đa 72 byte (khoảng 24 ký tự có dấu).")
+    return value
 
 
 class DepartmentRead(BaseModel):
@@ -30,11 +38,19 @@ class AdminUserRead(UserPublic):
     created_at: datetime
 
 
+class AdminUserStats(BaseModel):
+    total: int
+    active: int
+    managers: int
+    admins: int
+
+
 class AdminUserListResponse(BaseModel):
     items: list[AdminUserRead]
     total: int
     page: int
     page_size: int
+    stats: AdminUserStats
 
 
 class AdminUserCreate(BaseModel):
@@ -43,6 +59,8 @@ class AdminUserCreate(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     role: Literal["admin", "manager", "employee"] = "employee"
     department_id: uuid.UUID | None = None
+
+    _password_bytes = field_validator("password")(_check_password_bytes)
 
 
 class AdminUserUpdate(BaseModel):
@@ -55,6 +73,39 @@ class AdminUserUpdate(BaseModel):
 
 class AdminPasswordReset(BaseModel):
     new_password: str = Field(min_length=8, max_length=128)
+
+    _password_bytes = field_validator("new_password")(_check_password_bytes)
+
+
+class DepartmentCreate(BaseModel):
+    code: str = Field(min_length=2, max_length=50, pattern=r"^[A-Z0-9_-]+$")
+    name: str = Field(min_length=2, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+    color: str = Field(default="#1f6f5f", pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class DepartmentUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+
+class DocumentShareGrant(BaseModel):
+    grantee_type: Literal["user", "department"]
+    grantee_id: uuid.UUID
+    label: str
+    permission: Literal["read", "manage"]
+
+
+class DocumentShareUpdate(BaseModel):
+    department_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+    user_emails: list[EmailStr] = Field(default_factory=list, max_length=100)
+    permission: Literal["read", "manage"] = "read"
+
+
+class DocumentShareRead(BaseModel):
+    visibility: str
+    grants: list[DocumentShareGrant]
 
 
 class LoginRequest(BaseModel):
@@ -92,6 +143,8 @@ class DocumentRead(BaseModel):
     updated_at: datetime
     department: DepartmentRead
     owner: UserPublic
+    # Whether the current user may reprocess, share or delete it.
+    can_manage: bool = False
 
 
 class DocumentListResponse(BaseModel):

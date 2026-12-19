@@ -129,16 +129,16 @@ function SidebarContent({
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, loading, logout } = useAuth();
+  const { user, loading, logout, connectionError, retry } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [query, setQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!loading && !user) {
+    if (!loading && !user && !connectionError) {
       router.replace(loginPathFor(window.location.pathname, window.location.search));
     }
-  }, [loading, user, router]);
+  }, [loading, user, connectionError, router]);
 
   // Ctrl/⌘ + K focuses the document search, as the hint in the top bar says.
   useEffect(() => {
@@ -157,6 +157,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const term = query.trim();
     router.push(term ? `/documents?search=${encodeURIComponent(term)}` : "/documents");
   };
+
+  if (!loading && !user && connectionError) {
+    return (
+      <div className="app-loader" role="alert">
+        <div className="brand-mark"><FileArchive size={22} /></div>
+        <span>{connectionError}</span>
+        <button className="secondary-button" onClick={retry}>Thử lại</button>
+      </div>
+    );
+  }
 
   if (loading || !user) {
     return (
