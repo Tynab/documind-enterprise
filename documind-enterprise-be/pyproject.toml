@@ -1,0 +1,24 @@
+[project]
+name = "documind-enterprise-be"
+version = "0.2.0"
+description = "DocuMind Enterprise API: quản lý công văn và hỏi đáp RAG có phân quyền phòng ban."
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "integration: needs PostgreSQL with pgvector (TEST_DATABASE_* settings)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+ignore = ["B008", "S101", "S105", "S106", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
