@@ -55,7 +55,7 @@ export default function DashboardPage() {
         </div>
       </section>
 
-      {error && <div className="notice error">{error}</div>}
+      {error && <div className="notice error" role="alert">{error}</div>}
 
       <section className="metric-grid">
         <MetricCard icon={Files} label="Tài liệu có thể truy cập" value={summary?.total_documents} note="Trong phạm vi quyền của bạn" tone="green" />
@@ -82,8 +82,8 @@ export default function DashboardPage() {
                 </div>
                 <strong className="bar-value">{department.document_count}</strong>
               </div>
-            )) : (
-              <div className="empty-compact">Chưa có tài liệu. Hãy tải tài liệu đầu tiên để bắt đầu.</div>
+            )) : error ? null : (
+              <div className="empty-compact">{summary ? "Chưa có tài liệu. Hãy tải tài liệu đầu tiên để bắt đầu." : "Đang tải…"}</div>
             )}
           </div>
           <div className="panel-note"><ShieldCheckMini /> Số liệu chỉ bao gồm tài liệu bạn được phép truy cập.</div>
@@ -116,8 +116,8 @@ export default function DashboardPage() {
               </div>
             ))}
           </div>
-        ) : (
-          <div className="empty-state small"><UploadCloud size={26} /><span>Chưa có tài liệu gần đây.</span></div>
+        ) : error ? null : (
+          <div className="empty-state small"><UploadCloud size={26} /><span>{summary ? "Chưa có tài liệu gần đây." : "Đang tải…"}</span></div>
         )}
       </section>
     </div>

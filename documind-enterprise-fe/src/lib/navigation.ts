@@ -9,7 +9,13 @@ export function safeNextPath(search: string, fallback = "/dashboard") {
   }
   try {
     const url = new URL(next, "https://documind.invalid");
-    if (url.origin !== "https://documind.invalid" || url.pathname.startsWith("/login")) {
+    // Check the normalised path too: "/.//evil.example" becomes "//evil.example",
+    // which the browser would treat as another site.
+    if (
+      url.origin !== "https://documind.invalid" ||
+      url.pathname.startsWith("//") ||
+      url.pathname.startsWith("/login")
+    ) {
       return fallback;
     }
     return `${url.pathname}${url.search}`;

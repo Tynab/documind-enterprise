@@ -10,13 +10,24 @@ import {
   useState,
 } from "react";
 
-import { apiFetch, getToken, setToken, UNAUTHORIZED_EVENT } from "@/lib/api";
+import {
+  ApiError,
+  apiFetch,
+  getErrorMessage,
+  getToken,
+  setToken,
+  TOKEN_STORAGE_KEY,
+  UNAUTHORIZED_EVENT,
+} from "@/lib/api";
 import { loginPathFor, safeNextPath } from "@/lib/navigation";
 import type { User } from "@/lib/types";
 
 type AuthContextValue = {
   user: User | null;
   loading: boolean;
+  /** Set when the session could not be checked (server down), not when it is invalid. */
+  connectionError: string;
+  retry: () => void;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
 };
@@ -27,6 +38,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [connectionError, setConnectionError] = useState("");
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -34,9 +47,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!getToken()) return;
       try {
         const profile = await apiFetch<User>("/auth/me");
-        if (active) setUser(profile);
-      } catch {
-        setToken(null);
+        if (active) {
+          setUser(profile);
+          setConnectionError("");
+        }
+      } catch (caught) {
+        // Only a rejected token ends the session; a restart or network blip
+        // keeps it so the user can retry instead of signing in again.
+        if (!(caught instanceof ApiError && caught.status === 401) && active) {
+          setConnectionError(getErrorMessage(caught, "Không thể kết nối máy chủ."));
+        }
       }
     };
     hydrateSession().finally(() => {
@@ -45,6 +65,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
+  }, [attempt]);
+
+  const retry = useCallback(() => {
+    setLoading(true);
+    setConnectionError("");
+    setAttempt((value) => value + 1);
   }, []);
 
   useEffect(() => {
@@ -52,8 +78,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       router.replace(loginPathFor(window.location.pathname, window.location.search));
     };
+    // Another tab signed in or out: follow it so this tab never shows one
+    // person's name over another person's data.
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== TOKEN_STORAGE_KEY && event.key !== null) return;
+      if (!getToken()) {
+        handleUnauthorized();
+        return;
+      }
+      apiFetch<User>("/auth/me")
+        .then(setUser)
+        .catch(() => undefined);
+    };
     window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
-    return () => window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+      window.removeEventListener("storage", handleStorage);
+    };
   }, [router]);
 
   const login = useCallback(async (email: string, password: string) => {
@@ -66,18 +108,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     setToken(result.access_token);
     setUser(result.user);
+    setConnectionError("");
     router.replace(safeNextPath(window.location.search));
   }, [router]);
 
   const logout = useCallback(() => {
+    // Forget the token at once, and revoke it on the server too (best effort).
+    const token = getToken();
     setToken(null);
+    if (token) {
+      void apiFetch("/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => undefined);
+    }
     setUser(null);
     router.replace("/login");
   }, [router]);
 
   const value = useMemo(
-    () => ({ user, loading, login, logout }),
-    [user, loading, login, logout],
+    () => ({ user, loading, connectionError, retry, login, logout }),
+    [user, loading, connectionError, retry, login, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

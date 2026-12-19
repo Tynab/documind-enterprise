@@ -24,6 +24,7 @@ export type AdminUserList = {
   total: number;
   page: number;
   page_size: number;
+  stats: { total: number; active: number; managers: number; admins: number };
 };
 
 export type DocumentRecord = {
@@ -48,6 +49,19 @@ export type DocumentRecord = {
   updated_at: string;
   department: Department;
   owner: User;
+  can_manage: boolean;
+};
+
+export type DocumentShareGrant = {
+  grantee_type: "user" | "department";
+  grantee_id: string;
+  label: string;
+  permission: "read" | "manage";
+};
+
+export type DocumentSharing = {
+  visibility: string;
+  grants: DocumentShareGrant[];
 };
 
 export type DocumentList = {
